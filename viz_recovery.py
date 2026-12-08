@@ -1,7 +1,7 @@
 """Visualize parameter recovery for a single estimation run.
 
 Loads estimates_summary.csv and the corresponding pickled ProblemResults
-from output/seed_{seed}/, picks the best converged start, pulls 95% CIs
+from output/seed_{seed}/, picks the best valid start, pulls 95% CIs
 from pyblp's standard errors, and writes recovery.png + recovery.svg:
 
   Top panel    estimate vs truth scatter (all estimated params), 45-degree
@@ -26,6 +26,8 @@ import pickle
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+from specs_io import valid_mask
 
 GROUPS = ("beta", "sigma", "pi", "gamma")
 GROUP_COLORS = {
@@ -81,7 +83,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--output-dir", type=str, default=None,
                    help="default: output/seed_{seed}/")
-    p.add_argument("--iv-mode", choices=["both", "diff_only"], default="both",
+    p.add_argument("--iv-mode", choices=["local_quadratic", "both", "diff_only"],
+                   default="local_quadratic",
                    help="which estimation variant to plot; reads from "
                         "output/seed_{seed}/iv_{mode}/")
     return p.parse_args()
@@ -89,9 +92,11 @@ def parse_args() -> argparse.Namespace:
 
 def load_recovery_table(output_dir: str) -> tuple[pd.DataFrame, dict]:
     summary = pd.read_csv(os.path.join(output_dir, "estimates_summary.csv"))
-    converged = summary[summary["converged"] & summary["objective"].notna()]
+    # Best = lowest-objective VALID start (converged + gradient ~ 0 + PD Hessian).
+    converged = summary[valid_mask(summary) & summary["objective"].notna()]
     if converged.empty:
-        raise RuntimeError(f"no converged starts in {output_dir}")
+        raise RuntimeError(f"no valid starts (converged + gradient ~ 0 + PD Hessian) "
+                           f"in {output_dir}")
     best_start = int(converged.loc[converged["objective"].idxmin(), "start_id"])
     best_obj = float(converged["objective"].min())
 

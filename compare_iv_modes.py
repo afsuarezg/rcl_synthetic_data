@@ -1,7 +1,7 @@
 """Side-by-side recovery comparison of two instrument-set variants.
 
 Reads output/seed_N/iv_both/ and output/seed_N/iv_diff_only/, picks each
-variant's best converged start, pulls 95% CIs from pyblp's standard errors,
+variant's best valid start, pulls 95% CIs from pyblp's standard errors,
 and renders one figure with four caterpillar panels (beta, sigma, pi, gamma).
 Each parameter row shows:
   * an open diamond at truth,

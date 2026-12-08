@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import pyblp
 
-from solve_diagnostics import extract_solve_diagnostics
+from solve_diagnostics import GRADIENT_TOL, extract_solve_diagnostics, second_order_ok
 
 # Loosen pyblp's inversion thresholds so the 2SLS weighting matrix falls
 # back to a pseudo-inverse rather than aborting when MD+MS is large.
@@ -41,10 +41,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--start-seed", type=int, default=12345,
                    help="seed for sampling perturbations of the starts")
     p.add_argument("--gtol", type=float, default=1e-5)
-    p.add_argument("--iv-mode", choices=["both", "diff_only"], default="both",
+    p.add_argument("--iv-mode", choices=["local_quadratic", "both", "diff_only"],
+                   default="local_quadratic",
                    help="which demand/supply instrument blocks to include in GMM. "
-                        "'both' = BLP rivals-sum + Gandhi-Houde differentiation; "
-                        "'diff_only' = differentiation only.")
+                        "'local_quadratic' (default, Conlon-Gortmaker best practice) = "
+                        "Gandhi-Houde local + quadratic differentiation IVs rebuilt from the "
+                        "characteristics, no BLP rival sums; 'both' = BLP rivals-sum + GH local "
+                        "(as stored by simulate.py); 'diff_only' = GH local only.")
+    p.add_argument("--iteration-atol", type=float, default=1e-12,
+                   help="SQUAREM contraction tolerance for the share inversion (default 1e-12).")
+    p.add_argument("--no-optimal-iv", action="store_true",
+                   help="skip the approximate-optimal-instruments re-solve (stage 2).")
     p.add_argument("--x2-vars", type=str, default=None,
                    help="comma-separated subset of {x1..x5} for X2 random-coef chars. "
                         "Enables dense-pi spec mode when set (alongside --demos-vars).")
@@ -159,6 +166,28 @@ def apply_iv_mode(product_data: pd.DataFrame, mode: str) -> pd.DataFrame:
     if mode == "both":
         return product_data
 
+    if mode == "local_quadratic":
+        # Rebuild from the exogenous characteristics (instruments do not enter the DGP, so the
+        # simulated data are unchanged). Demand: the five X1/X2 characteristics; supply: the X3
+        # cost shifters -- the same formulas simulate.py uses for its stored blocks.
+        out = product_data.drop(columns=[c for c in product_data.columns
+                                         if c.startswith("demand_instruments")
+                                         or c.startswith("supply_instruments")])
+        def _diff(formula: str) -> np.ndarray:
+            f = pyblp.Formulation(formula)
+            return np.column_stack([
+                pyblp.build_differentiation_instruments(f, out, version="local"),
+                pyblp.build_differentiation_instruments(f, out, version="quadratic"),
+            ])
+        demand_iv = _diff("0 + x1 + x2 + x3 + x4 + x5")
+        supply_iv = _diff("0 + x1 + x2 + w1 + w2")
+        out = out.copy()
+        for k in range(demand_iv.shape[1]):
+            out[f"demand_instruments{k}"] = demand_iv[:, k]
+        for k in range(supply_iv.shape[1]):
+            out[f"supply_instruments{k}"] = supply_iv[:, k]
+        return out
+
     if mode == "diff_only":
         out = product_data.copy()
         out = out.drop(columns=[f"demand_instruments{k}" for k in range(10)])
@@ -250,6 +279,7 @@ def main() -> None:
             json.dump({"x2_vars": x2_vars, "demo_vars": demo_vars,
                        "cost_vars": cost_vars,
                        "iv_mode": args.iv_mode, "n_starts": args.n_starts,
+                       "iteration_atol": args.iteration_atol,
                        "x2_formula": x2_formula,
                        "agent_formula": agent_formula_str,
                        "x3_formula": x3_formula}, fh, indent=2)
@@ -282,6 +312,7 @@ def main() -> None:
         return b
 
     optimization = pyblp.Optimization("bfgs", {"gtol": args.gtol})
+    iteration = pyblp.Iteration("squarem", {"atol": args.iteration_atol})
     rng = np.random.default_rng(args.start_seed)
 
     estimates_dir = os.path.join(variant_dir, "estimates")
@@ -311,8 +342,7 @@ def main() -> None:
                                       truth["beta"], truth["gamma"])
 
     records: list[dict] = []
-    best_results = None
-    best_obj = np.inf
+    results_by_start: dict[int, object] = {}
     for i in range(args.n_starts):
         if spec_mode:
             if i == 0:
@@ -351,9 +381,7 @@ def main() -> None:
                 "estimates": flatten_params(res.sigma, res.pi, res.beta, res.gamma),
                 "diagnostics": extract_solve_diagnostics(res, stage="solve", seed=i),
             })
-            if obj < best_obj:
-                best_obj = obj
-                best_results = res
+            results_by_start[i] = res
             print(f"  start {i:>2} ({tag:>13s}): resumed from disk  "
                   f"objective = {obj:.6e}  converged={converged}")
             continue
@@ -364,6 +392,7 @@ def main() -> None:
                 sigma=sigma0, pi=pi0,
                 beta=beta_init(truth["beta"], alpha0),
                 optimization=optimization,
+                iteration=iteration,
                 method=args.method,
             )
         except Exception as exc:
@@ -396,42 +425,141 @@ def main() -> None:
             "diagnostics": extract_solve_diagnostics(
                 res, stage="solve", seed=i, elapsed_sec=elapsed),
         })
-        if obj < best_obj:
-            best_obj = obj
-            best_results = res
+        results_by_start[i] = res
 
-    rows: list[dict] = []
-    for rec in records:
-        est = rec["estimates"]
-        diag = rec.get("diagnostics", {})
-        for pname, tval in truth_params.items():
-            evalue = est[pname] if est is not None else np.nan
-            row = {
-                "start_id": rec["start_id"],
-                "tag": rec["tag"],
-                "param_name": pname,
-                "truth": tval,
-                "estimate": evalue,
-                "abs_error": abs(evalue - tval) if est is not None else np.nan,
-                "objective": rec["objective"],
-                "converged": rec["converged"],
-                "elapsed_sec": rec["elapsed_sec"],
-                "error_class": rec["error_class"],
-            }
-            # Add the richer solve diagnostics, but never clobber the columns
-            # above — downstream (run_specs.aggregate) relies on their dtypes.
-            row.update({k: v for k, v in diag.items() if k not in row})
-            rows.append(row)
+    def _rows(recs: list[dict]) -> list[dict]:
+        rows: list[dict] = []
+        for rec in recs:
+            est = rec["estimates"]
+            diag = rec.get("diagnostics", {})
+            for pname, tval in truth_params.items():
+                evalue = est[pname] if est is not None else np.nan
+                row = {
+                    "start_id": rec["start_id"],
+                    "tag": rec["tag"],
+                    "param_name": pname,
+                    "truth": tval,
+                    "estimate": evalue,
+                    "abs_error": abs(evalue - tval) if est is not None else np.nan,
+                    "objective": rec["objective"],
+                    "converged": rec["converged"],
+                    "elapsed_sec": rec["elapsed_sec"],
+                    "error_class": rec["error_class"],
+                    "iteration_atol": args.iteration_atol,
+                }
+                # Add the richer solve diagnostics, but never clobber the columns
+                # above — downstream (run_specs.aggregate) relies on their dtypes.
+                row.update({k: v for k, v in diag.items() if k not in row})
+                rows.append(row)
+        return rows
+
+    def _verified(rec: dict) -> bool:
+        d = rec.get("diagnostics", {}) or {}
+        return second_order_ok(rec["converged"], d.get("projected_gradient_norm"),
+                               d.get("hessian_min_eig"), d.get("hessian_max_eig"))
+
+    rows = _rows(records)
     summary_path = os.path.join(variant_dir, "estimates_summary.csv")
     pd.DataFrame(rows).to_csv(summary_path, index=False)
     n_pkl = sum(1 for r in records if r["estimates"] is not None)
     print(f"\nwrote {summary_path} ({len(rows)} rows)")
     print(f"wrote {n_pkl} pickle(s) to {estimates_dir}/")
 
-    if best_results is None:
-        raise RuntimeError("every optimizer start failed")
+    # ---------------- Stage 2: approximate optimal instruments ----------------
+    # Conlon-Gortmaker: re-solve with (approximate) optimal instruments, but ONLY from verified
+    # local minima -- optimal instruments evaluated at a saddle point or a non-converged stop
+    # are built at the wrong theta. Exactly identified => 1-step GMM.
+    opt_records: list[dict] = []
+    if not args.no_optimal_iv:
+        print("\n=== Stage 2: approximate optimal instruments (verified minima only) ===")
+        for rec in records:
+            i, tag = rec["start_id"], rec["tag"]
+            base = {"start_id": i, "tag": tag, "objective": np.nan, "converged": np.nan,
+                    "elapsed_sec": float("nan"), "estimates": None}
+            if rec["estimates"] is None:
+                opt_records.append({**base, "error_class": "Stage1Failed",
+                                    "diagnostics": {"note": "stage-1 solve raised"}})
+                continue
+            if not _verified(rec):
+                d = rec.get("diagnostics", {}) or {}
+                reason = (f"not a verified minimum (converged={rec['converged']}, "
+                          f"grad={d.get('projected_gradient_norm')}, "
+                          f"min_eig={d.get('hessian_min_eig')})")
+                print(f"  start {i:>2}: skipped -- {reason}")
+                opt_records.append({**base, "error_class": "OptimalIVSkipped",
+                                    "diagnostics": {"note": reason}})
+                continue
+            res = results_by_start[i]
+            opt_pkl = os.path.join(estimates_dir, f"start_{i:02d}_optiv.pkl")
+            t0 = time.perf_counter()
+            try:
+                if os.path.exists(opt_pkl):
+                    with open(opt_pkl, "rb") as fh:
+                        opt_res = pickle.load(fh)
+                else:
+                    opt_problem = res.compute_optimal_instruments(method="approximate").to_problem()
+                    opt_res = opt_problem.solve(
+                        sigma=res.sigma, pi=res.pi,
+                        beta=beta_init(truth["beta"], float(np.asarray(res.beta).flatten()[1])),
+                        optimization=optimization, iteration=iteration, method="1s",
+                    )
+                    with open(opt_pkl, "wb") as fh:
+                        pickle.dump(opt_res, fh)
+            except Exception as exc:  # noqa: BLE001 -- one bad re-solve must not kill the run
+                elapsed = time.perf_counter() - t0
+                print(f"  start {i:>2}: optimal-IV re-solve failed — {exc.__class__.__name__}: {exc}")
+                opt_records.append({**base, "converged": False, "elapsed_sec": elapsed,
+                                    "error_class": exc.__class__.__name__,
+                                    "diagnostics": extract_solve_diagnostics(
+                                        exc, stage="stage2_opt_iv", seed=i, elapsed_sec=elapsed)})
+                continue
+            elapsed = time.perf_counter() - t0
+            conv = bool(getattr(opt_res, "converged", True))
+            print(f"  start {i:>2}: optimal-IV objective = {float(opt_res.objective):.6e}  "
+                  f"converged={conv}  ({elapsed:.1f}s)")
+            opt_records.append({
+                "start_id": i, "tag": tag, "objective": float(opt_res.objective),
+                "converged": conv, "elapsed_sec": elapsed, "error_class": "",
+                "estimates": flatten_params(opt_res.sigma, opt_res.pi, opt_res.beta, opt_res.gamma),
+                "diagnostics": extract_solve_diagnostics(
+                    opt_res, stage="stage2_opt_iv", seed=i, elapsed_sec=elapsed),
+            })
+        opt_path = os.path.join(variant_dir, "estimates_summary_optimal_iv.csv")
+        pd.DataFrame(_rows(opt_records)).to_csv(opt_path, index=False)
+        print(f"wrote {opt_path}")
 
-    print(f"\nbest of {args.n_starts} starts: objective = {best_obj:.6e}")
+    # ---------------- Convergence counts ----------------
+    def _counts(stage: str, recs: list[dict]) -> dict:
+        # A solve that raised is an error, not a "did not converge" (its converged flag is False).
+        conv = sum(1 for r in recs if r["converged"] is True and not r["error_class"])
+        notc = sum(1 for r in recs if r["converged"] is False and not r["error_class"])
+        return {"stage": stage, "n_runs": len(recs), "n_converged": conv,
+                "n_not_converged": notc, "n_error_or_skipped": len(recs) - conv - notc,
+                "n_valid": sum(1 for r in recs if r["estimates"] is not None and _verified(r)),
+                "iteration_atol": args.iteration_atol}
+    counts = [_counts("stage1", records)]
+    if not args.no_optimal_iv:
+        counts.append(_counts("optimal_iv", opt_records))
+    counts_df = pd.DataFrame(counts)
+    counts_df.to_csv(os.path.join(variant_dir, "convergence_counts.csv"), index=False)
+    print("\n=== Convergence counts (valid = converged + gradient <= "
+          f"{GRADIENT_TOL:g} + PD Hessian) ===")
+    print(counts_df.to_string(index=False))
+
+    # Best = lowest-objective VERIFIED minimum; fall back (with a warning) only for the printout.
+    usable = [r for r in records if r["estimates"] is not None]
+    if not usable:
+        raise RuntimeError("every optimizer start failed")
+    verified = [r for r in usable if _verified(r)]
+    if not verified:
+        print("\nWARNING: no start is a verified minimum; showing the lowest-objective start "
+              "for reference only (it is NOT a valid estimate).")
+    best_rec = min(verified or usable, key=lambda r: r["objective"])
+    best_results = results_by_start[best_rec["start_id"]]
+    best_obj = best_rec["objective"]
+
+    print(f"\nbest {'valid ' if verified else ''}start of {args.n_starts}: "
+          f"#{best_rec['start_id']} objective = {best_obj:.6e}")
     print(best_results)
 
     print("\n=== Truth vs estimate ===")

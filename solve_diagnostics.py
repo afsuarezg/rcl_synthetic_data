@@ -13,7 +13,7 @@ The fields answer three questions:
                                    objective_evaluations, nonfinite_theta
   * Data/spec or unlucky start? -> fp_nonconverged_count, fp_iterations_max,
                                    contraction_evaluations, clipped_shares,
-                                   clipped_costs, hessian_min_eig
+                                   clipped_costs, hessian_min_eig, hessian_max_eig
 
 This module is intentionally dependency-light and import-safe: every extraction
 is guarded so collecting diagnostics can never itself raise.
@@ -53,6 +53,7 @@ DIAGNOSTIC_FIELDS: tuple[str, ...] = (
     "clipped_costs",
     "nonfinite_theta",          # non-finite entries in theta at termination
     "hessian_min_eig",          # min eigenvalue of the reduced Hessian (saddle / non-PD check)
+    "hessian_max_eig",          # max eigenvalue (scale for the relative near-singular test)
     "elapsed_sec",
     "pyblp_version",
 )
@@ -92,6 +93,55 @@ def _count_nonfinite(arr: Any) -> Any:
     try:
         a = np.asarray(arr, dtype=float)
         return int((~np.isfinite(a)).sum())
+    except Exception:                           # noqa: BLE001
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# Conlon-Gortmaker (2020) second-order check, shared by every driver and analysis
+# script in this repo (and mirrored in Merger-retrospective-studies/estimaciones/utils.py).
+# --------------------------------------------------------------------------- #
+GRADIENT_TOL = 1e-5   # projected gradient must be ~0 (accepts gtol 1e-5 and tighter)
+EIG_RTOL = 1e-10      # min eig <= EIG_RTOL * max(max_eig, 1) counts as flat / near-singular
+
+
+def _is_true(v: Any) -> bool:
+    """Robust bool: CSV round-trips give bool, 'True'/'False', or NaN."""
+    return str(v).strip().lower() == "true"
+
+
+def second_order_ok(converged: Any, projected_gradient_norm: Any,
+                    hessian_min_eig: Any, hessian_max_eig: Any = None) -> bool:
+    """True iff the start is a VERIFIED local minimum: converged, projected gradient
+    <= GRADIENT_TOL, and a positive-definite reduced Hessian (min eigenvalue >
+    EIG_RTOL * max(max_eig, 1); plain min_eig > 0 when max_eig is unavailable, e.g.
+    CSVs written before hessian_max_eig existed). Missing diagnostics fail."""
+    try:
+        g = float(projected_gradient_norm)
+        mn = float(hessian_min_eig)
+    except (TypeError, ValueError):
+        return False
+    if not (np.isfinite(g) and np.isfinite(mn)):
+        return False
+    try:
+        mx = float(hessian_max_eig)
+        floor = EIG_RTOL * max(mx, 1.0) if np.isfinite(mx) else 0.0
+    except (TypeError, ValueError):
+        floor = 0.0
+    return _is_true(converged) and g <= GRADIENT_TOL and mn > floor
+
+
+def _max_eig(mat: Any) -> Any:
+    """Largest eigenvalue of a symmetric matrix; '' if unavailable, nan if non-finite."""
+    if mat is None:
+        return ""
+    try:
+        m = np.asarray(mat, dtype=float)
+        if m.ndim != 2 or m.size == 0 or m.shape[0] != m.shape[1]:
+            return ""
+        if not np.all(np.isfinite(m)):
+            return float("nan")
+        return float(np.linalg.eigvalsh(m).max())
     except Exception:                           # noqa: BLE001
         return ""
 
@@ -152,6 +202,7 @@ def _result_diagnostics(res: Any) -> dict:
         "clipped_costs": _count_true(getattr(res, "clipped_costs", None)),
         "nonfinite_theta": _count_nonfinite(getattr(res, "theta", None)),
         "hessian_min_eig": _min_eig(getattr(res, "reduced_hessian", None)),
+        "hessian_max_eig": _max_eig(getattr(res, "reduced_hessian", None)),
     }
 
 

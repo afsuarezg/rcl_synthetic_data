@@ -7,7 +7,7 @@
 #
 # Each array task estimates ONE specification (by its index in run_specs.py's
 # SPECS list, 0..59). Tasks are independent — they write to disjoint per-spec
-# subdirs under output/seed_0/iv_both/specs/.
+# subdirs under output/seed_0/iv_local_quadratic/specs/.
 #
 # After the array finishes successfully, submit slurm/aggregate_specs.sbatch
 # with a job-dependency on this array's JobID to build the rollup CSVs.
@@ -44,7 +44,7 @@ echo "node: $(hostname)  cpus: ${SLURM_CPUS_PER_TASK}  mem: ${SLURM_MEM_PER_NODE
 
 uv run python run_specs.py \
     --seed 0 \
-    --iv-mode both \
+    --iv-mode local_quadratic \
     --n-starts 5 \
     --spec-index "${SLURM_ARRAY_TASK_ID}"
 

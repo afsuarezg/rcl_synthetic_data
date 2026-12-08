@@ -23,6 +23,8 @@ from typing import Iterator
 
 import pandas as pd
 
+from solve_diagnostics import GRADIENT_TOL, second_order_ok
+
 
 # ---------------------------------------------------------------------------
 # Discovery
@@ -125,6 +127,20 @@ def _physical_name(param_name: str, x2_terms: list[str], demo_terms: list[str],
     return param_name
 
 
+def valid_mask(df: pd.DataFrame) -> pd.Series:
+    """Per-row Conlon-Gortmaker check (solve_diagnostics.second_order_ok): converged, projected
+    gradient <= GRADIENT_TOL, positive-definite reduced Hessian. Rows lacking the diagnostic
+    columns (summaries written before solve diagnostics existed) are invalid."""
+    if df.empty:
+        return pd.Series([], dtype=bool, index=df.index)
+    if not {'converged', 'projected_gradient_norm', 'hessian_min_eig'}.issubset(df.columns):
+        return pd.Series(False, index=df.index)
+    has_max = 'hessian_max_eig' in df.columns
+    return df.apply(lambda r: second_order_ok(
+        r['converged'], r['projected_gradient_norm'], r['hessian_min_eig'],
+        r['hessian_max_eig'] if has_max else None), axis=1).astype(bool)
+
+
 def load_long(specs_dir: Path) -> pd.DataFrame:
     """Read specs_summary_long.csv and enrich it with derived columns."""
     df = pd.read_csv(specs_dir / 'specs_summary_long.csv')
@@ -133,6 +149,9 @@ def load_long(specs_dir: Path) -> pd.DataFrame:
     df['converged'] = df['converged'].astype(str).str.lower() == 'true'
     df['error_class'] = df['error_class'].fillna('').astype(str)
     df['is_truth_start'] = df['tag'].astype(str) == 'truth'
+    # valid = verified local minimum (converged + gradient ~ 0 + PD Hessian); the pool every
+    # best-start / global-minimum / recovery analysis draws from.
+    df['valid'] = valid_mask(df)
     df['param_group'] = df['param_name'].str.extract(r'^([a-z]+)', expand=False)
 
     formulas = _load_spec_formulas(specs_dir)
@@ -160,8 +179,11 @@ def load_long(specs_dir: Path) -> pd.DataFrame:
 def best_per_spec(df: pd.DataFrame, include_truth_start: bool = False) -> dict[str, int]:
     """Return {spec_label: start_id} for the best start of each spec.
 
-    Best = lowest objective among `converged == True`; falls back to lowest
-    objective overall if no start converged. Starts that errored during the
+    Best = lowest objective among VALID starts (`valid_mask`: converged, projected
+    gradient <= GRADIENT_TOL, positive-definite reduced Hessian -- the Conlon-Gortmaker
+    second-order check). There is NO fallback: a spec with no valid start is omitted
+    (and reported) rather than represented by a saddle point or a non-converged stop.
+    Starts that errored during the
     solve (`error_class` set) are excluded entirely: an errored solve produced
     no usable ProblemResults — it has no pickle, hence no elasticities — so it
     must never be crowned "best" (a spuriously low objective could otherwise win
@@ -175,10 +197,14 @@ def best_per_spec(df: pd.DataFrame, include_truth_start: bool = False) -> dict[s
     error by construction). Pass `include_truth_start=True` to keep it in the pool.
     """
     has_err = 'error_class' in df.columns
-    cols = ['start_id', 'objective', 'converged', 'is_truth_start']
+    df = df.copy()
+    if 'valid' not in df.columns:
+        df['valid'] = valid_mask(df)
+    cols = ['start_id', 'objective', 'converged', 'valid', 'is_truth_start']
     if has_err:
         cols = cols + ['error_class']
     out: dict[str, int] = {}
+    no_valid: list[str] = []
     for spec, sub in df.groupby('spec_label'):
         starts = sub.drop_duplicates('start_id')[cols]
         if not include_truth_start:
@@ -188,9 +214,15 @@ def best_per_spec(df: pd.DataFrame, include_truth_start: bool = False) -> dict[s
             starts = starts[~errored]
         if starts.empty:
             continue
-        valid = starts[starts['converged']]
-        pool = valid if not valid.empty else starts
+        pool = starts[starts['valid'].astype(bool) & starts['objective'].notna()]
+        if pool.empty:
+            no_valid.append(str(spec))
+            continue
         out[spec] = int(pool.sort_values('objective').iloc[0]['start_id'])
+    if no_valid:
+        print(f"[best_per_spec] {len(no_valid)} spec(s) have no valid start (converged + "
+              f"gradient <= {GRADIENT_TOL:g} + PD Hessian) and are omitted: "
+              f"{', '.join(no_valid[:10])}{' ...' if len(no_valid) > 10 else ''}")
     return out
 
 
@@ -198,8 +230,10 @@ def starts_table(df: pd.DataFrame) -> pd.DataFrame:
     """One row per (spec_label, start_id): objective, converged, runtime, etc."""
     return (
         df.drop_duplicates(['spec_label', 'start_id'])[
-            ['spec_label', 'start_id', 'tag', 'is_truth_start',
-             'converged', 'objective', 'elapsed_sec', 'n_x2', 'n_demos']
+            [c for c in ['spec_label', 'start_id', 'tag', 'is_truth_start',
+                         'converged', 'valid', 'objective', 'elapsed_sec', 'n_x2', 'n_demos',
+                         'projected_gradient_norm', 'hessian_min_eig', 'error_class']
+             if c in df.columns]
         ]
         .reset_index(drop=True)
     )

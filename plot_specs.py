@@ -421,7 +421,7 @@ def plot_convergence_audit(df: pd.DataFrame, out_dir: Path) -> None:
 
 def plot_global_minimum(df: pd.DataFrame, out_dir: Path) -> None:
     starts = sio.starts_table(df)
-    pool = starts[(~starts.is_truth_start) & starts.converged]
+    pool = starts[(~starts.is_truth_start) & starts.valid]
     if pool.empty:
         return
     by_spec = pool.groupby('spec_label').objective.min().sort_values()
@@ -442,7 +442,7 @@ def plot_global_minimum(df: pd.DataFrame, out_dir: Path) -> None:
 
 def plot_two_basin(df: pd.DataFrame, out_dir: Path, threshold: float) -> None:
     starts = sio.starts_table(df)
-    pool = starts[(~starts.is_truth_start) & starts.converged]
+    pool = starts[(~starts.is_truth_start) & starts.valid]
     if pool.empty:
         return
     gmin = pool.objective.min()
@@ -459,7 +459,7 @@ def plot_two_basin(df: pd.DataFrame, out_dir: Path, threshold: float) -> None:
                label=f'global best = {gmin:.2f}')
     ax.axvline(gmin + threshold, color=COL_FAR, linestyle=':', linewidth=1)
     ax.set_xlabel('GMM objective')
-    ax.set_ylabel('# converged perturbed starts')
+    ax.set_ylabel('# valid perturbed starts')
     ax.set_title('05. Two-basin classification')
     ax.legend()
     sns.despine(ax=ax)
@@ -1032,6 +1032,32 @@ def plot_elasticity_pairwise_mad(elas, df_long, out_dir):
     _save(fig, out_dir, '28_elasticity_pairwise_mad.png')
 
 
+def _window_including(values, ref):
+    """A fixed value-axis window spanning the robust bulk (p5-p95) of `values`
+    AND the reference `ref`, padded so an axhline drawn at `ref` sits strictly
+    inside the axes rather than on the clipped edge (where it renders
+    half-clipped and reads as missing). A few divergent starts that fall outside
+    the window are still flagged as edge triangles by _clip_with_outlier_markers.
+
+    Returns None when there is nothing to include beyond the estimate bulk
+    (`ref` is None/NaN) or no finite values -- the caller then falls back to the
+    default auto-clip behaviour.
+    """
+    if ref is None or not np.isfinite(ref):
+        return None
+    arr = np.asarray([v for v in values
+                      if isinstance(v, (int, float)) and np.isfinite(v)], float)
+    if arr.size == 0:
+        return None
+    lo, hi = float(np.percentile(arr, 5)), float(np.percentile(arr, 95))
+    lo, hi = min(lo, ref), max(hi, ref)
+    span = hi - lo
+    if span <= 0:                      # bulk collapses onto the truth
+        span = max(0.05 * abs(hi), 1e-3)
+    pad = 0.15 * span
+    return (lo - pad, hi + pad)
+
+
 def plot_elasticity_pair_across_sims(elas, df_long, truth_elas, out_dir):
     """30. 4-panel: e_jj, e_kk, e_jk, e_kj across perturbed starts of best-mean-obj spec."""
     starts = sio.starts_table(df_long)
@@ -1043,6 +1069,15 @@ def plot_elasticity_pair_across_sims(elas, df_long, truth_elas, out_dir):
     fig, axes = plt.subplots(2, 2, figsize=(9, 6), sharex=True)
     quads = [('e_jj', j, j), ('e_kk', k, k), ('e_jk', j, k), ('e_kj', k, j)]
     for ax, (name, jj, kk) in zip(axes.flat, quads):
+        # Resolve the truth up front so the clip window can be widened to keep
+        # the dashed reference line in view: the estimates cluster so tightly
+        # that the default auto-clip window would push the truth off-axis.
+        tval = None
+        if truth_elas is not None:
+            tr = truth_elas[(truth_elas.product_j == jj)
+                            & (truth_elas.product_k == kk)]
+            if not tr.empty:
+                tval = float(tr.elasticity.iloc[0])
         vals = []
         for sid, ssub in sub.groupby('start_id'):
             r = ssub[(ssub.product_j == jj) & (ssub.product_k == kk)]
@@ -1053,15 +1088,12 @@ def plot_elasticity_pair_across_sims(elas, df_long, truth_elas, out_dir):
             ax.scatter(xs, ys, s=40, color=PALETTE[0], zorder=3,
                        edgecolor='white')
             _clip_with_outlier_markers(ax, list(xs), list(ys), orient='v',
-                                       color=PALETTE[0])
-        if truth_elas is not None:
-            r = truth_elas[(truth_elas.product_j == jj)
-                           & (truth_elas.product_k == kk)]
-            if not r.empty:
-                ax.axhline(float(r.elasticity.iloc[0]),
-                           color='black', linestyle='--', linewidth=1,
-                           label=f'truth = {float(r.elasticity.iloc[0]):.3f}')
-                ax.legend(loc='lower right', fontsize=7)
+                                       color=PALETTE[0],
+                                       bounds=_window_including(ys, tval))
+        if tval is not None:
+            ax.axhline(tval, color='black', linestyle='--', linewidth=1,
+                       label=f'truth = {tval:.3f}')
+            ax.legend(loc='lower right', fontsize=7)
         ax.set_title(f'{name}  (j={jj}, k={kk})')
         ax.set_xlabel('start_id')
         ax.set_ylabel('elasticity')
@@ -1615,7 +1647,7 @@ def plot_best_spec_consistency(seed_dfs: dict[int, pd.DataFrame], out_dir: Path)
     counts: Counter[str] = Counter()
     for seed, df in seed_dfs.items():
         starts = sio.starts_table(df)
-        pool = starts[(~starts.is_truth_start) & starts.converged]
+        pool = starts[(~starts.is_truth_start) & starts.valid]
         if pool.empty:
             continue
         winner = pool.groupby('spec_label').objective.min().idxmin()

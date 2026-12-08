@@ -37,6 +37,9 @@ import sys
 
 import pandas as pd
 
+from solve_diagnostics import GRADIENT_TOL
+from specs_io import valid_mask
+
 # ---------------------------------------------------------------------------
 # Grid definition — must match the plan (4 X2 × 15 demos = 60 specs).
 # ---------------------------------------------------------------------------
@@ -94,7 +97,9 @@ def spec_label(x2: list[str], demos: list[str], cost: list[str] | None = None) -
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--iv-mode", choices=["both", "diff_only"], default="both")
+    p.add_argument("--iv-mode", choices=["local_quadratic", "both", "diff_only"],
+                   default="local_quadratic",
+                   help="instrument set passed to estimate.py (default: GH local + quadratic)")
     p.add_argument("--grid", choices=["full", "cube"], default="full",
                    help="full = 4 X2 x 15 demos (historical, demand-only); "
                         "cube = 4 X2 x 5 demos x 3 cost-shifter subsets "
@@ -198,7 +203,8 @@ def dispatch_one(args: argparse.Namespace, idx: int) -> int:
 
 def aggregate(args: argparse.Namespace) -> int:
     """Concatenate every spec's estimates_summary.csv into specs_summary_long.csv,
-    then derive specs_summary_best.csv (best converged start per spec)."""
+    then derive specs_summary_best.csv (best VALID start per spec: converged + projected
+    gradient <= GRADIENT_TOL + positive-definite Hessian) and print convergence counts."""
     iv_dir = os.path.join(seed_dir(args), f"iv_{args.iv_mode}")
     specs_root = os.path.join(iv_dir, "specs")
     if not os.path.isdir(specs_root):
@@ -234,11 +240,27 @@ def aggregate(args: argparse.Namespace) -> int:
     print(f"wrote {long_path}  ({len(long_df)} rows; "
           f"{n_found} specs, {n_missing} missing)")
 
-    # specs_summary_best.csv: pick lowest-objective converged start per spec,
+    # Convergence counts (one row per start): converged vs not converged vs errored, and how
+    # many pass the second-order check.
+    per_start = long_df.drop_duplicates(["spec_label", "start_id"]).copy()
+    conv_flag = per_start["converged"].astype(str).str.lower() == "true"
+    err_flag = per_start["error_class"].fillna("").astype(str).str.strip() != "" \
+        if "error_class" in per_start.columns else pd.Series(False, index=per_start.index)
+    per_start["valid"] = valid_mask(per_start)
+    n = len(per_start)
+    n_conv = int((conv_flag & ~err_flag).sum())
+    n_err = int(err_flag.sum())
+    print(f"\nconvergence counts: {n} start(s): converged {n_conv}, "
+          f"not converged {n - n_conv - n_err}, errored {n_err}, "
+          f"valid (converged + gradient <= {GRADIENT_TOL:g} + PD Hessian) {int(per_start['valid'].sum())}")
+
+    # specs_summary_best.csv: pick the lowest-objective VALID start per spec,
     # then keep one row per (spec, param_name).
-    conv = long_df[long_df["converged"] & long_df["objective"].notna()].copy()
+    long_df = long_df.copy()
+    long_df["valid"] = valid_mask(long_df)
+    conv = long_df[long_df["valid"] & long_df["objective"].notna()].copy()
     if conv.empty:
-        print("no converged starts to summarize")
+        print("no valid starts to summarize")
         return 0
     # For each spec, the best start_id is argmin objective. Use a join.
     best_starts = (conv.groupby("spec_label")["objective"]

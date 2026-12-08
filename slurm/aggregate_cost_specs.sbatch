@@ -23,8 +23,15 @@
 # guarded so a failure/timeout there does NOT block step 4: analyze_specs/plot_specs
 # still run and emit every report whose inputs exist -- an elasticity timeout costs
 # only reports 20-35, not the recovery reports 01-15 or merger 37/38.
-# compute_elasticities skips finished specs on a re-run (no --force), so
-# re-submitting this job resumes it and fills in any reports missed on a timeout.
+#
+# compute_elasticities runs with --force here. Its built-in skip is whole-iv
+# (keyed only on the two CSVs existing) with NO per-spec resume, so it would
+# silently no-op whenever those CSVs are present -- shipping STALE reports 20-35
+# after a top-up run that added starts (new starts missing from
+# elasticities_detail.csv; a moved best start desyncs post_estimation_summary.csv
+# from the fresh merger CSVs in reports 37-41). --force recomputes every time so
+# a re-submission always reflects the current start set. Cost: it also rescans the
+# truth CSVs (negligible) and cannot resume a timed-out run (see step 2).
 
 #SBATCH --job-name=cost-specs-agg
 #SBATCH --time=12:00:00
@@ -85,24 +92,28 @@ echo "[$(date -Iseconds)] (1/4) aggregating cube spec results"
 uv run python run_specs.py \
     --grid cube \
     --output-dir "$SEED_DIR" \
-    --iv-mode both \
+    --iv-mode local_quadratic \
     --aggregate-only
 
 # 2. Elasticities + per-spec post-estimation (reads EVERY pickle; slowest step).
 #    Must run BEFORE analyze_specs/plot_specs, which read these CSVs for reports
-#    20-35. Guarded + resumable: a timeout doesn't block step 4 (it just loses
-#    20-35); re-submitting this job resumes it (skips specs whose outputs exist).
+#    20-35. --force so a re-submission after a top-up (more starts per spec)
+#    recomputes against the current start set instead of skipping on the stale
+#    CSVs. Guarded: a timeout doesn't block step 4 (it just loses 20-35). There is
+#    no incremental checkpoint -- the CSVs are written only on completion, so a
+#    timed-out run leaves none and the next run recomputes from scratch; if
+#    n-starts is large, raise --time above.
 echo "[$(date -Iseconds)] (2/4) elasticities + post-estimation (slow)"
-uv run python compute_elasticities.py --root "$ROOT" \
-    || echo "WARNING: compute_elasticities failed/timed out (rc=$?); re-run this job to resume"
+uv run python compute_elasticities.py --root "$ROOT" --force \
+    || echo "WARNING: compute_elasticities failed/timed out (rc=$?); re-run this job to recompute"
 
 # 3. Merger counterfactual (reads best-spec pickles; needs the rollup from step 1).
 #    Produces the CSVs that analyze_specs/plot_specs turn into reports 37/38.
 #    Guarded: a failure here must not block the recovery analysis in step 4.
 echo "[$(date -Iseconds)] (3/4) merger validation (sweep + per-product)"
-uv run python validate_merger_prediction.py --sweep       --seed-dir "$SEED_DIR" --mode iv_both \
+uv run python validate_merger_prediction.py --sweep       --seed-dir "$SEED_DIR" --mode iv_local_quadratic \
     || echo "WARNING: validate_merger_prediction --sweep failed (rc=$?); continuing"
-uv run python validate_merger_prediction.py --per-product --seed-dir "$SEED_DIR" --mode iv_both \
+uv run python validate_merger_prediction.py --per-product --seed-dir "$SEED_DIR" --mode iv_local_quadratic \
     || echo "WARNING: validate_merger_prediction --per-product failed (rc=$?); continuing"
 
 # 4. Text reports + figures. Reads the rollup (step 1), the elasticity CSVs

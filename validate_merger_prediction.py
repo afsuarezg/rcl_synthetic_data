@@ -30,6 +30,8 @@ import numpy as np
 import pandas as pd
 import pyblp
 
+from specs_io import valid_mask
+
 warnings.simplefilter("ignore")
 pyblp.options.verbose = False
 
@@ -149,9 +151,12 @@ def run_single(seed_dir: Path) -> None:
     print(f"  max|compute_prices(truth) - product_data_postmerger_12.csv| = "
           f"{np.abs(p_truth_pred - p_true_post).max():.2e}")
 
-    for mode in ("iv_both", "iv_diff_only"):
+    for mode in ("iv_local_quadratic", "iv_both", "iv_diff_only"):
+        if not (seed_dir / mode / "estimates_summary.csv").exists():
+            continue
         est_dir = seed_dir / mode / "estimates"
         summ = pd.read_csv(seed_dir / mode / "estimates_summary.csv")
+        summ = summ[valid_mask(summ)]   # verified minima only
         obj = (summ.groupby(["start_id", "tag"], as_index=False)["objective"]
                .first().sort_values("objective"))
         rows = []
@@ -188,9 +193,12 @@ def run_single(seed_dir: Path) -> None:
 def starts_by_objective(summ: pd.DataFrame) -> list[int]:
     """Start ids ordered by ascending objective, dropping errored (NaN) starts.
 
-    The first element is the best start (mirrors run_specs best_per_spec); the
+    Only valid starts are kept (specs_io.valid_mask). The first element is the best
+    start (mirrors run_specs best_per_spec); the
     rest are the next-best fallbacks used when the best pickle fails to load.
     """
+    # Only VALID starts (converged + gradient ~ 0 + PD Hessian) are candidates.
+    summ = summ[valid_mask(summ)]
     per = summ.groupby("start_id", as_index=False)["objective"].first()
     per = per[per["objective"].notna()]
     return [int(s) for s in per.sort_values("objective")["start_id"].tolist()]
@@ -386,8 +394,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed-dir", type=Path, default=None,
                    help="seed dir (default: output/unique_spec/seed_0 single, "
                         "output/multiple_specs/seed_0 sweep)")
-    p.add_argument("--mode", choices=["iv_both", "iv_diff_only"], default="iv_both",
-                   help="instrument mode for --sweep (default iv_both)")
+    p.add_argument("--mode", choices=["iv_local_quadratic", "iv_both", "iv_diff_only"],
+                   default="iv_local_quadratic",
+                   help="instrument mode for --sweep (default iv_local_quadratic)")
     p.add_argument("--all-starts", action="store_true",
                    help="run predict_from on every estimation start (original "
                         "behavior, slow: 60*N_starts merger solves). Default: best "

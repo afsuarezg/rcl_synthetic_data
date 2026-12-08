@@ -168,10 +168,11 @@ fi
 #       the model as random coefficients), and
 #     - demographic-interaction sets
 # yielding 60 BLP model variants. For each variant it estimates the model
-# from multiple random starting values (keeping the best fit) using both
-# instrument sets simultaneously (`--iv-mode both`, i.e., differentiation
-# IVs *and* BLP-style IVs), and writes per-spec results to
-#     output/seed_0/iv_both/specs/spec_<label>/estimates_summary.csv
+# from multiple random starting values (keeping the best VALID fit: converged,
+# gradient ~ 0, positive-definite Hessian) using Gandhi-Houde local + quadratic
+# differentiation instruments (`--iv-mode local_quadratic`, no BLP rival sums),
+# SQUAREM at atol 1e-12, plus an approximate-optimal-IV re-solve, and writes per-spec results to
+#     output/seed_0/iv_local_quadratic/specs/spec_<label>/estimates_summary.csv
 #
 # Accumulating starts across re-submissions:
 #   Each submission adds ADD_STARTS more optimizer starts to every spec.
@@ -190,7 +191,7 @@ fi
 # After all specs finish, run_specs.py aggregates them into rollup CSVs
 # next to the per-spec subdirectories.
 # -----------------------------------------------------------------------------
-SPECS_ROOT="output/seed_0/iv_both/specs"
+SPECS_ROOT="output/seed_0/iv_local_quadratic/specs"
 
 if [ -d "$SPECS_ROOT" ]; then
     # Group pkls by their containing spec_<label>/ dir (everything before
@@ -211,7 +212,7 @@ find "$SPECS_ROOT" -name estimates_summary.csv -delete 2>/dev/null || true
 rm -f "$SPECS_ROOT/specs_summary_long.csv" "$SPECS_ROOT/specs_summary_best.csv"
 
 echo "[$(date -Iseconds)] sweep: existing=$EXISTING add=$ADD_STARTS -> n_starts=$N_STARTS"
-uv run python run_specs.py --seed 0 --iv-mode both --n-starts "$N_STARTS"
+uv run python run_specs.py --seed 0 --iv-mode local_quadratic --n-starts "$N_STARTS"
 
 # -----------------------------------------------------------------------------
 # STEP 3 / 3 — Visualize recovery error.
@@ -220,10 +221,10 @@ uv run python run_specs.py --seed 0 --iv-mode both --n-starts "$N_STARTS"
 # estimated parameters against the ground truth in `truth.pkl`, and renders
 # a heatmap showing which (X2 × demographics) combinations recover the true
 # parameters most accurately. The output PNG lives under
-#     output/seed_0/iv_both/specs/
+#     output/seed_0/iv_local_quadratic/specs/
 # -----------------------------------------------------------------------------
 echo "[$(date -Iseconds)] rendering heatmap"
-uv run python viz_specs.py --seed 0 --iv-mode both
+uv run python viz_specs.py --seed 0 --iv-mode local_quadratic
 
 # -----------------------------------------------------------------------------
 # Done. Print where outputs live and a copy-paste-ready rsync command for
@@ -231,7 +232,7 @@ uv run python viz_specs.py --seed 0 --iv-mode both
 # purged like $SCRATCH), so they're safe to leave there between runs.
 # -----------------------------------------------------------------------------
 echo "[$(date -Iseconds)] done."
-echo "outputs:  $PROJECT_DIR/output/seed_0/iv_both/specs/"
+echo "outputs:  $PROJECT_DIR/output/seed_0/iv_local_quadratic/specs/"
 echo "rsync from your laptop with:"
-echo "  rsync -avz asuarezg@login.sherlock.stanford.edu:'$PROJECT_DIR/output/seed_0/iv_both/specs/' \\"
-echo "             ./output/seed_0/iv_both/specs/"
+echo "  rsync -avz asuarezg@login.sherlock.stanford.edu:'$PROJECT_DIR/output/seed_0/iv_local_quadratic/specs/' \\"
+echo "             ./output/seed_0/iv_local_quadratic/specs/"

@@ -26,9 +26,9 @@ cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 uv sync --quiet
 
 echo "[$(date -Iseconds)] aggregating spec results"
-uv run python run_specs.py --seed 0 --iv-mode both --aggregate-only
+uv run python run_specs.py --seed 0 --iv-mode local_quadratic --aggregate-only
 
 echo "[$(date -Iseconds)] rendering heatmap"
-uv run python viz_specs.py --seed 0 --iv-mode both
+uv run python viz_specs.py --seed 0 --iv-mode local_quadratic
 
 echo "[$(date -Iseconds)] done"

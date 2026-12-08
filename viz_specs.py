@@ -23,7 +23,8 @@ import pandas as pd
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--iv-mode", choices=["both", "diff_only"], default="both")
+    p.add_argument("--iv-mode", choices=["local_quadratic", "both", "diff_only"],
+                   default="local_quadratic")
     p.add_argument("--output-dir", type=str, default=None,
                    help="default: output/seed_{seed}/")
     return p.parse_args()

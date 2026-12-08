@@ -7,7 +7,7 @@
 # What this does, in one paragraph:
 #   The sweep job (slurm/main_job.sh) leaves behind the per-spec estimates and
 #   the rollup CSVs under
-#       /oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_both/specs/
+#       /oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/
 #   but it does NOT run the three post-estimation modules. This script runs
 #   them, in dependency order, against that existing OAK tree:
 #       0) checkout -f -B $GIT_REF  -> force code to origin/$GIT_REF first
@@ -16,8 +16,8 @@
 #                                       post_estimation_summary.csv (per iv) and
 #                                       truth_elasticities.csv /
 #                                       truth_post_estimation.csv (per seed)
-#       2) analyze_specs.py         -> output/seed_0/iv_both/analysis/NN_*.txt
-#       3) plot_specs.py            -> output/seed_0/iv_both/graphs/NN_*.png
+#       2) analyze_specs.py         -> output/seed_0/iv_local_quadratic/analysis/NN_*.txt
+#       3) plot_specs.py            -> output/seed_0/iv_local_quadratic/graphs/NN_*.png
 #   All outputs land in place under the same OAK directory.
 #
 # THE ONE GOTCHA — the --root path:
@@ -120,7 +120,7 @@ uv sync --quiet      # refresh .venv/ to match uv.lock; no-op if up to date
 # elasticity recompute. An empty list means specs_summary_long.csv is missing
 # (the sweep's aggregation step never ran), and all three scripts would no-op.
 # Fix by re-running the sweep / aggregation first:
-#     uv run python run_specs.py --seed 0 --iv-mode both --n-starts <N>
+#     uv run python run_specs.py --seed 0 --iv-mode local_quadratic --n-starts <N>
 #   or  sbatch slurm/aggregate_specs.sbatch
 # -----------------------------------------------------------------------------
 echo "[$(date -Iseconds)] checking discover('$ROOT') ..."
@@ -153,8 +153,8 @@ echo "[$(date -Iseconds)] STEP 3/3 plot_specs.py"
 uv run python plot_specs.py --root "$ROOT"
 
 echo "[$(date -Iseconds)] done."
-echo "analysis: $PROJECT_DIR/$ROOT/seed_0/iv_both/analysis/"
-echo "graphs:   $PROJECT_DIR/$ROOT/seed_0/iv_both/graphs/"
+echo "analysis: $PROJECT_DIR/$ROOT/seed_0/iv_local_quadratic/analysis/"
+echo "graphs:   $PROJECT_DIR/$ROOT/seed_0/iv_local_quadratic/graphs/"
 echo "pull both to your laptop with:"
-echo "  rsync -avz asuarezg@login.sherlock.stanford.edu:'$PROJECT_DIR/$ROOT/seed_0/iv_both/' \\"
-echo "             './output/seed_0/iv_both/' --include='analysis/***' --include='graphs/***' --exclude='*'"
+echo "  rsync -avz asuarezg@login.sherlock.stanford.edu:'$PROJECT_DIR/$ROOT/seed_0/iv_local_quadratic/' \\"
+echo "             './output/seed_0/iv_local_quadratic/' --include='analysis/***' --include='graphs/***' --exclude='*'"

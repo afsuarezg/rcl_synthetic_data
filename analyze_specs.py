@@ -53,13 +53,15 @@ def _sep(width: int = 80, char: str = '-') -> None:
     print(char * width)
 
 
-def _run_and_save(out_dir: Path, filename: str, func, *args, **kwargs) -> None:
-    """Call func(*args, **kwargs), tee output to stdout, and save to out_dir/filename."""
+def _run_and_save(out_dir: Path, filename: str, func, *args, **kwargs):
+    """Call func(*args, **kwargs), tee output to stdout, and save to out_dir/filename.
+    Returns func's return value (None on error)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     buf = io.StringIO()
+    result = None
     try:
         with contextlib.redirect_stdout(buf):
-            func(*args, **kwargs)
+            result = func(*args, **kwargs)
     except Exception as exc:
         # Don't let one analysis kill the whole report sweep (esp. on a long
         # SLURM run). Record the traceback in the report and on stdout, continue.
@@ -68,6 +70,7 @@ def _run_and_save(out_dir: Path, filename: str, func, *args, **kwargs) -> None:
     text = buf.getvalue()
     print(text, end='')
     (out_dir / filename).write_text(text, encoding='utf-8')
+    return result
 
 
 def _safe_corr(x: pd.Series, y: pd.Series) -> tuple[float, float]:
@@ -135,6 +138,31 @@ def multistart_stability(df: pd.DataFrame) -> None:
     print()
 
 
+def convergence_counts(df: pd.DataFrame) -> pd.DataFrame:
+    """00. Per spec (+ ALL): runs, converged, not converged, errored, valid."""
+    _hdr('00. Convergence counts (converged vs not converged)')
+    starts = sio.starts_table(df)
+    err = (starts['error_class'].fillna('').astype(str).str.strip() != ''
+           if 'error_class' in starts.columns else pd.Series(False, index=starts.index))
+
+    def _row(spec, sub, e):
+        n = len(sub)
+        c = int((sub.converged & ~e).sum())
+        n_err = int(e.sum())
+        return {'spec': spec, 'n_runs': n, 'n_converged': c,
+                'n_not_converged': n - c - n_err, 'n_error': n_err,
+                'n_valid': int(sub.valid.sum()),
+                'pct_converged': round(100.0 * c / n, 1) if n else float('nan')}
+
+    recs = [_row(spec, sub, err.loc[sub.index]) for spec, sub in starts.groupby('spec_label')]
+    recs.append(_row('ALL', starts, err))
+    table = pd.DataFrame(recs)
+    print(table.to_string(index=False))
+    print(f'\n  valid = converged AND projected_gradient_norm <= {sio.GRADIENT_TOL:g} '
+          f'AND positive-definite reduced Hessian')
+    return table
+
+
 def convergence_audit(df: pd.DataFrame) -> None:
     """03. Per-start convergence flags + listing of any failures."""
     _hdr('03. Convergence audit')
@@ -142,10 +170,12 @@ def convergence_audit(df: pd.DataFrame) -> None:
     n_total = len(starts)
     n_conv = int(starts.converged.sum())
     n_fail = int((~starts.converged).sum())
+    n_valid = int(starts.valid.sum())
 
     print(f'  Total starts:    {n_total}')
     print(f'  Converged:       {n_conv}')
     print(f'  Non-converged:   {n_fail}')
+    print(f'  Valid (converged + gradient <= {sio.GRADIENT_TOL:g} + PD Hessian): {n_valid}')
     print()
     failing = starts[~starts.converged].sort_values(['spec_label', 'start_id'])
     if failing.empty:
@@ -162,11 +192,11 @@ def convergence_audit(df: pd.DataFrame) -> None:
 
 def global_minimum(df: pd.DataFrame) -> None:
     """04. Global best objective across (spec, perturbed start); per-spec distance to it."""
-    _hdr('04. Global minimum across all specs (perturbed starts, converged only)')
+    _hdr('04. Global minimum across all specs (perturbed starts, valid only)')
     starts = sio.starts_table(df)
-    pool = starts[(~starts.is_truth_start) & starts.converged]
+    pool = starts[(~starts.is_truth_start) & starts.valid]
     if pool.empty:
-        print('  No converged perturbed starts.')
+        print('  No valid perturbed starts (converged + gradient ~ 0 + PD Hessian).')
         return
 
     best = pool.loc[pool.objective.idxmin()]
@@ -186,9 +216,9 @@ def two_basin_analysis(df: pd.DataFrame, threshold: float) -> None:
     """05. Classify perturbed starts into 'near-global' vs 'far' basins."""
     _hdr(f'05. Two-basin analysis -- threshold = {threshold} (perturbed starts only)')
     starts = sio.starts_table(df)
-    pool = starts[(~starts.is_truth_start) & starts.converged]
+    pool = starts[(~starts.is_truth_start) & starts.valid]
     if pool.empty:
-        print('  No converged perturbed starts.')
+        print('  No valid perturbed starts (converged + gradient ~ 0 + PD Hessian).')
         return
     gmin = pool.objective.min()
     a = pool[pool.objective - gmin <= threshold]
@@ -450,7 +480,7 @@ def elasticity_own_summary(elas: pd.DataFrame, df_long: pd.DataFrame,
     best = sio.best_per_spec(df_long)
     starts = sio.starts_table(df_long)
     obj_map = {r.spec_label: r.objective
-               for _, r in starts[~starts.is_truth_start & starts.converged].iterrows()
+               for _, r in starts[~starts.is_truth_start & starts.valid].iterrows()
                if r.start_id == best.get(r.spec_label)}
 
     rows = []
@@ -1302,7 +1332,7 @@ def best_spec_consistency(seed_dfs: dict[int, pd.DataFrame]) -> None:
     for seed, df in seed_dfs.items():
         best = sio.best_per_spec(df)
         starts = sio.starts_table(df)
-        pool = starts[(~starts.is_truth_start) & starts.converged]
+        pool = starts[(~starts.is_truth_start) & starts.valid]
         if pool.empty:
             continue
         per_spec_min = pool.groupby('spec_label').objective.min()
@@ -1378,6 +1408,9 @@ def main() -> None:
               f'rows={len(df)}  specs={df.spec_label.nunique()}  '
               f'-> {out_dir.relative_to(root.parent)}')
 
+        counts = _run_and_save(out_dir, '00_convergence_counts.txt', convergence_counts, df)
+        if isinstance(counts, pd.DataFrame):
+            counts.to_csv(out_dir / 'convergence_counts.csv', index=False)
         _run_and_save(out_dir, '01_objective_ranking.txt', objective_ranking, df)
         _run_and_save(out_dir, '02_multistart_stability.txt', multistart_stability, df)
         _run_and_save(out_dir, '03_convergence_audit.txt', convergence_audit, df)

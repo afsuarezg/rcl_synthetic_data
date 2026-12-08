@@ -82,11 +82,11 @@ Run **one spec at one start** (~90 s) before queueing the array, to confirm
 the environment is sane:
 
 ```bash
-uv run python run_specs.py --seed 0 --iv-mode both --n-starts 1 --spec-index 0
+uv run python run_specs.py --seed 0 --iv-mode local_quadratic --n-starts 1 --spec-index 0
 ```
 
 If it prints `best of 1 starts: objective = …` and writes
-`output/seed_0/iv_both/specs/spec_x2-x1_x2_x3__demos-income/`, you're good.
+`output/seed_0/iv_local_quadratic/specs/spec_x2-x1_x2_x3__demos-income/`, you're good.
 
 **Do not** run anything heavier on the login node — Sherlock kills processes
 that exceed login-node limits (~15 min wallclock, 4 GB RAM, low CPU). For
@@ -168,15 +168,15 @@ re-submitting with a higher `--n-starts` tops every spec up (no need to
 delete summaries first).
 
 Outputs land under
-`/oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_both/specs/`
+`/oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/`
 (the **single-job path uses the polinsky group's OAK space**, not `$HOME`).
 Unlike `$SCRATCH`, OAK is persistent, so results are safe to leave there between
 runs. Pull a local copy with:
 
 ```bash
 # from your laptop:
-rsync -avz YOURSUNETID@login.sherlock.stanford.edu:'/oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_both/specs/' \
-           "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_both/specs/"
+rsync -avz YOURSUNETID@login.sherlock.stanford.edu:'/oak/stanford/groups/polinsky/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/' \
+           "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/"
 ```
 
 ## 7. Monitor
@@ -205,7 +205,7 @@ scancel $ARRAY_JOB_ID
 Aggregation writes:
 
 ```
-output/seed_0/iv_both/specs/
+output/seed_0/iv_local_quadratic/specs/
   spec_<label>/                          # 60 of these
     spec.json
     estimates/start_00.pkl … start_04.pkl
@@ -219,16 +219,16 @@ Pull everything back to your laptop:
 
 ```bash
 # run on your laptop
-rsync -avz YOURSUNETID@login.sherlock.stanford.edu:~/rcl_synthetic_data/output/seed_0/iv_both/specs/ \
-           "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_both/specs/"
+rsync -avz YOURSUNETID@login.sherlock.stanford.edu:~/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/ \
+           "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/"
 ```
 
 Or just the small rollup files (no pickles):
 
 ```bash
 rsync -avz \
-  YOURSUNETID@login.sherlock.stanford.edu:'~/rcl_synthetic_data/output/seed_0/iv_both/specs/specs_*' \
-  "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_both/specs/"
+  YOURSUNETID@login.sherlock.stanford.edu:'~/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/specs_*' \
+  "/Users/andres/Documents/Mergers RCL/rcl_synthetic_data/output/seed_0/iv_local_quadratic/specs/"
 ```
 
 ## Common gotchas
@@ -255,4 +255,4 @@ rsync -avz \
 - **Want to add another seed.** Simulate it first
   (`uv run python simulate.py --seed N`), then edit `--seed 0` → `--seed N`
   in both sbatch scripts and re-submit. Outputs land under
-  `output/seed_N/iv_both/specs/`.
+  `output/seed_N/iv_local_quadratic/specs/`.

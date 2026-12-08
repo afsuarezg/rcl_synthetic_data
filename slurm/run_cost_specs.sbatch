@@ -4,7 +4,7 @@
 #
 # 60 array tasks, one per cube spec (4 X2 x 5 demos x 3 cost-shifter subsets).
 # Each task runs N_STARTS optimizer starts for its spec and writes to a disjoint
-# per-spec subdir under output/multiple_specs_cost/seed_0/iv_both/specs/.
+# per-spec subdir under output/multiple_specs_cost/seed_0/iv_local_quadratic/specs/.
 #
 # N_STARTS is an env override (default 5). Full submission chain:
 #
@@ -65,7 +65,7 @@ echo "node: $(hostname)  cpus: ${SLURM_CPUS_PER_TASK}  mem: ${SLURM_MEM_PER_NODE
 uv run python run_specs.py \
     --grid cube \
     --output-dir output/multiple_specs_cost/seed_0 \
-    --iv-mode both \
+    --iv-mode local_quadratic \
     --n-starts "$N_STARTS" \
     --spec-index "${SLURM_ARRAY_TASK_ID}"
 
